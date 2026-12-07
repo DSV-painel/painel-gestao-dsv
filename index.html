@@ -5689,6 +5689,7 @@ button.overview-list-item:hover { background:#f1f7fb; border-color:#bddbef; }
 <button class="tab-btn w-auto md:w-full flex items-center space-x-2 md:space-x-3 p-2 md:p-3 rounded-lg whitespace-nowrap" data-tab-icon="fa-chart-line" data-tooltip="Indicadores" id="tab-indicators" onclick="switchTab('indicators')">
 <i class="fas fa-chart-line w-5 text-base md:text-lg"></i><span class="text-sm md:text-base font-medium">Indicadores</span>
 </button>
+<button class="tab-btn w-auto md:w-full flex items-center space-x-2 md:space-x-3 p-2 md:p-3 rounded-lg whitespace-nowrap" data-tab-icon="fa-file-lines" data-tooltip="Relatórios Gerenciais" id="tab-reports" onclick="switchTab('reports')"><i class="fas fa-file-lines w-5 text-base md:text-lg"></i><span class="text-sm md:text-base font-medium">Relatórios Gerenciais</span></button>
 <button class="tab-btn w-auto md:w-full flex items-center space-x-2 md:space-x-3 p-2 md:p-3 rounded-lg whitespace-nowrap" data-tab-icon="fa-clipboard-list" data-tooltip="Despachos" id="tab-despachos" onclick="switchTab('despachos')">
 <i class="fas fa-clipboard-list w-5 text-base md:text-lg"></i><span class="text-sm md:text-base font-medium">Despachos</span>
 </button>
@@ -5752,6 +5753,12 @@ button.overview-list-item:hover { background:#f1f7fb; border-color:#bddbef; }
 </div>
 </header>
 
+<div id="reportsView" class="hidden flex-1 flex flex-col p-4 md:p-6 bg-slate-50 space-y-4 overflow-y-auto pb-20 md:pb-6">
+<section class="bg-white rounded-3xl shadow-sm border border-slate-200 p-6"><div class="flex items-center gap-4"><div class="w-14 h-14 bg-blue-50 text-blue-700 rounded-2xl flex items-center justify-center"><i class="fas fa-file-lines text-2xl"></i></div><div><div class="text-xs font-black text-blue-700 uppercase tracking-widest">Gestão institucional</div><h3 class="text-xl font-black text-slate-900">Relatórios da DSV</h3><p class="text-sm text-slate-500">Consulta integrada aos registros do painel, prévia e rastreabilidade.</p></div></div></section>
+<div id="reportsProducts" class="grid grid-cols-1 lg:grid-cols-3 gap-3"></div>
+<section class="bg-white rounded-3xl border border-slate-200 p-5 space-y-4"><h3 class="form-section-title">Configuração do relatório</h3><div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3" id="reportsFilters"></div><div id="reportsCategories" class="flex flex-wrap gap-4"></div><p id="reportsNote" class="text-xs text-slate-500"></p><button type="button" class="bg-blue-700 hover:bg-blue-800 text-white rounded-xl px-5 py-3 font-bold text-sm" onclick="generateDSVReport()"><i class="fas fa-file-search"></i> Gerar prévia</button><p id="reportsError" role="alert" class="text-sm text-red-700"></p></section>
+<section id="reportsPreview" class="hidden bg-white rounded-3xl border border-slate-200 p-5 space-y-4"><div class="flex flex-wrap gap-2 justify-between items-center"><h3 class="text-lg font-bold">Pré-visualização e rastreabilidade</h3><button id="reportsPdf" type="button" class="bg-blue-700 text-white px-4 py-2 rounded-xl text-sm font-bold" onclick="exportDSVReport()">PDF de conferência</button></div><div id="reportsDocument" class="space-y-4"></div><p class="text-xs text-slate-500">Emissão oficial, DOCX, PPTX e aprovação institucional dependem dos modelos e regras homologados.</p></section>
+</div>
 <!-- Visão Geral — Dashboard Executivo -->
 <div class="hidden flex-1 flex flex-col p-4 md:p-6 bg-slate-50 space-y-4 overflow-y-auto pb-20 md:pb-6" id="overviewView">
   <section class="overview-kpi-grid" aria-label="Indicadores gerais do painel">
@@ -7120,6 +7127,101 @@ button.overview-list-item:hover { background:#f1f7fb; border-color:#bddbef; }
 
 
 
+
+        // Relatórios gerenciais: somente leitura da base já autorizada.
+        const reportProducts = [
+          ['Relatório Executivo DSV','Consolidação gerencial do portfólio','Word / PDF','fa-file-word'],
+          ['Relatório SGGD – AEGE','Triagem de entregas e evidências','Word / PDF','fa-file-circle-check'],
+          ['Apresentação – Ações da DSV','Projetos estratégicos, táticos e rotinas','PPTX / PDF','fa-file-powerpoint']
+        ];
+        let reportKind = 0;
+        let reportReady = false;
+        const reportLoaded = new Set();
+        const rr = id => document.getElementById(id);
+        const re = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const reportDate = value => {
+          if (!value) return '';
+          try {
+            if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+            const d = value?.toDate ? value.toDate() : new Date(value);
+            return Number.isFinite(d.getTime()) ? new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Sao_Paulo'}).format(d) : '';
+          } catch { return ''; }
+        };
+        const reportCategory = item => {
+          const c = String(item.complexity || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+          if (['alta','g','grande'].includes(c)) return 'Estratégico';
+          if (['media','m','medio'].includes(c)) return 'Tático';
+          if (['baixa','p','pequeno'].includes(c)) return 'Rotina';
+          return 'Não classificado';
+        };
+        const reportRecords = () => ['projects','operational'].flatMap(source => (dataStore[source] || []).map(item => ({item,source})));
+        function reportSelect(id,label,options) {
+          return '<label><span class="field-label">'+re(label)+'</span><select id="'+id+'" class="input-style">'+options.map(o=>'<option value="'+re(o[0])+'">'+re(o[1])+'</option>').join('')+'</select></label>';
+        }
+        function reportInput(id,label,type,val) {
+          return '<label><span class="field-label">'+re(label)+'</span><input class="input-style" id="'+id+'" type="'+type+'" value="'+re(val)+'"></label>';
+        }
+        function invalidateReport() { reportReady=false; rr('reportsPreview').classList.add('hidden'); rr('reportsDocument').replaceChildren(); }
+        window.renderDSVReports = () => {
+          invalidateReport();
+          const today = reportDate(new Date());
+          rr('reportsProducts').innerHTML = reportProducts.map((p,i)=>'<button type="button" onclick="selectDSVReport('+i+')" aria-pressed="'+(i===reportKind)+'" class="text-left bg-white rounded-2xl border p-5 shadow-sm '+(i===reportKind?'border-blue-600 ring-2 ring-blue-100':'border-slate-200')+'"><i class="fas '+p[3]+' text-blue-700 text-xl"></i><h4 class="font-bold text-slate-900 mt-3">'+p[0]+'</h4><p class="text-xs text-slate-500 mt-1">'+p[1]+'</p><p class="text-xs font-bold text-blue-700 mt-3">'+p[2]+'</p></button>').join('');
+          const records = reportRecords();
+          const all = [['','Todos']];
+          const opts = arr => all.concat([...new Set(arr.filter(Boolean))].sort().map(v=>[v,v]));
+          rr('reportsFilters').innerHTML = (reportKind===1?reportInput('rYear','Exercício','number',today.slice(0,4)):reportInput('rStart','Data inicial','date',today.slice(0,4)+'-01-01')+reportInput('rEnd','Data final','date',today))+reportInput('rCut','Data de corte','date',today)+reportSelect('rCoord','Coordenação',opts(records.map(r=>r.item.coord)))+reportSelect('rService','Serviço responsável',opts(records.map(r=>r.item.service || r.item.services?.[0])))+reportSelect('rProject','Registro',all.concat(records.map(r=>[r.source+':'+r.item.id,r.item.name||r.item.id])))+(reportKind!==1?reportSelect('rStatus','Situação',opts(UNIFIED_STATUS)):'');
+          rr('reportsCategories').innerHTML = reportKind===1?'': ['Estratégico','Tático','Rotina','Não classificado'].map((c,i)=>'<label class="flex items-center gap-2 text-sm"><input type="checkbox" class="rCategory" value="'+c+'" '+(i<3||reportKind===0?'checked':'')+'> '+c+'</label>').join('');
+          rr('reportsNote').textContent=reportKind===1?'Triagem conservadora: conclusão do projeto e links não comprovam conclusão, resultado ou impacto de cada entrega. Nenhum item será automaticamente aprovado.':'Classificação conforme complexidade PMG exibida no painel. A consulta usa o estado atual, não reconstrói versões históricas. Registros sem datas verificáveis ficam em pendência.';
+          rr('reportsError').textContent='';
+          rr('reportsFilters').onchange=invalidateReport;
+          rr('reportsCategories').onchange=invalidateReport;
+        };
+        window.selectDSVReport = i => { reportKind=i; window.renderDSVReports(); };
+        window.generateDSVReport = () => {
+          invalidateReport();
+          if (!auth.currentUser) return;
+          if (!['projects','operational','indicators'].every(c=>reportLoaded.has(c))) { rr('reportsError').textContent='Aguardando carregamento das coleções do Firebase. Tente novamente após a sincronização.'; return; }
+          const today=reportDate(new Date()), cut=rr('rCut').value;
+          const year=rr('rYear')?.value;
+          const start=reportKind===1?year+'-01-01':rr('rStart').value;
+          const end=reportKind===1?([year+'-12-31',cut].sort()[0]):rr('rEnd').value;
+          if (!start||!end||!cut||start>end||end>cut||cut!==today||(reportKind===1&&!/^\d{4}$/.test(year||''))) { rr('reportsError').textContent='Confira o período. Nesta versão, a data de corte deve ser hoje, pois não há reconstrução histórica.';return; }
+          const cats=[...document.querySelectorAll('.rCategory:checked')].map(x=>x.value);
+          if(reportKind!==1&&!cats.length){rr('reportsError').textContent='Selecione uma classificação.';return;}
+          rr('reportsError').textContent='';
+          const scope=reportRecords().filter(({item,source})=>(!rr('rCoord').value||item.coord===rr('rCoord').value)&&(!rr('rService').value||(item.service||item.services?.[0])===rr('rService').value)&&(!rr('rProject').value||source+':'+item.id===rr('rProject').value)&&(!rr('rStatus')?.value||normalizeStatus(item.status)===rr('rStatus').value)&&(reportKind===1||cats.includes(reportCategory(item))));
+          const rows=[], pending=[]; let excluded=0;
+          for(const {item,source} of scope){
+            const begun=reportDate(item.startDate), concluded=reportDate(item.concludedAt);
+            const status=normalizeStatus(item.status), links=getDocLinksArray(item).filter(l=>/^https?:\/\//i.test(l.url||''));
+            const row={item,source,links,category:reportCategory(item),status};
+            if(reportKind===1){
+              if(status!=='Concluído'){excluded++;continue;}
+              if(!concluded){pending.push({...row,reason:'Sem data de conclusão comprovada'});continue;}
+              if(concluded<start||concluded>end){excluded++;continue;}
+              pending.push({...row,reason:'Validar cada entrega: data própria, indicador, resultado, impacto e evidências específicas'});continue;
+            }
+            if(!begun&&!concluded){pending.push({...row,reason:'Sem data de início ou conclusão verificável'});continue;}
+            if((begun&&begun>end)||(concluded&&concluded<start)){excluded++;continue;}
+            if(!begun&&concluded&&concluded>end){pending.push({...row,reason:'Sem início verificável para o período'});continue;}
+            if(status==='Concluído'&&!concluded){pending.push({...row,reason:'Conclusão sem data comprovada'});continue;}
+            rows.push(row);
+          }
+          const renderRow = row => {
+            const i=row.item;
+            const links=row.links.map(l=>'<li><a class="text-blue-700 underline break-all" target="_blank" rel="noopener noreferrer" href="'+re(l.url)+'">'+re(l.label||l.url)+'</a></li>').join('');
+            return '<article class="border border-slate-200 rounded-xl p-4 space-y-2" style="break-inside:avoid"><h4 class="font-bold">'+re(i.name||i.id)+'</h4><p class="text-xs text-slate-500">'+re([row.category,row.status,i.coord,i.service||i.services?.[0]].filter(Boolean).join(' · '))+'</p><p class="text-xs text-slate-500 break-all">Origem: '+re(row.source+'/'+i.id)+'</p>'+(row.reason?'<p class="text-amber-800 text-sm">'+re(row.reason)+'</p>':'<p class="text-sm whitespace-pre-wrap">'+re(i.desc||'Descrição não registrada')+'</p><p class="text-sm">Riscos: '+re(i.risks||'Não informado')+'</p><p class="text-sm">Decisão: '+re(i.decisionNeeded==='Sim'?(i.decisionDesc||'Descrição não informada'):'Não sinalizada')+'</p><p class="text-xs">Marcos previstos (não comprovam execução): '+re((i.roadmap||[]).map(m=>[m.data,m.etapa].filter(Boolean).join(' – ')).join('; ')||'Não registrados')+'</p>')+'<p class="text-xs font-bold">Documentos vinculados (não validados)</p>'+(links?'<ul class="text-xs space-y-1">'+links+'</ul>':'<p class="text-xs text-amber-800">Sem links documentais.</p>')+'</article>';
+          };
+          rr('reportsDocument').innerHTML='<header class="border-b-2 border-blue-800 pb-4"><h2 class="text-xl font-black text-blue-900">'+reportProducts[reportKind][0]+'</h2><p class="text-xs text-slate-500">DSV · Prévia de conferência · '+re(start)+' a '+re(end)+' · Corte '+re(cut)+' · Gerado '+re(new Date().toLocaleString('pt-BR',{timeZone:'America/Sao_Paulo'}))+'</p></header><p class="text-sm font-bold">Registros selecionados: '+rows.length+' · Pendências: '+pending.length+' · Excluídos: '+excluded+'</p><p class="text-xs text-slate-500">Consulta do estado atual. Links documentais não são evidência validada. Indicadores não são somados ou atribuídos a projetos sem vínculo verificável.</p>'+ (reportKind===2?cats.map(c=>{const group=rows.filter(r=>r.category===c);return group.length?'<h3 class="font-bold text-blue-800">'+re(c)+'</h3>'+group.map(renderRow).join(''):'';}).join(''):rows.map(renderRow).join(''))+(pending.length?'<h3 class="font-bold text-amber-800">Pendências de validação</h3>'+pending.map(renderRow).join(''):'')+(!rows.length&&!pending.length?'<p class="text-sm text-slate-500">Nenhum registro compatível.</p>':'')+(reportKind===0?'<h3 class="font-bold">Indicadores cadastrados</h3><p class="text-xs text-slate-500">Inventário geral da base de indicadores, sem atribuição ao período ou à unidade filtrada.</p>'+ (dataStore.indicators||[]).map(i=>'<p class="text-sm">'+re(i.code||'')+' '+re(i.name||'')+'</p>').join(''):'');
+          rr('reportsPreview').classList.remove('hidden'); reportReady=true;
+        };
+        window.exportDSVReport = async () => {
+          if(!auth.currentUser||!reportReady||!window.html2pdf)return;
+          const btn=rr('reportsPdf');btn.disabled=true;
+          try { await window.html2pdf().set({margin:10,filename:'DSV-previa-conferencia-'+reportDate(new Date())+'.pdf',html2canvas:{scale:2},jsPDF:{unit:'mm',format:'a4',orientation:'portrait'}}).from(rr('reportsDocument')).save(); }
+          catch(e){rr('reportsError').textContent='Não foi possível gerar o PDF.';} finally{btn.disabled=false;}
+        };
+
         function initListeners() {
             ['projects', 'contracts', 'operational', 'calendar_events', 'indicators', 'dispatch_meetings', 'dispatch_custom_items'].forEach(colName => {
                 const storeKey = colName === 'calendar_events' ? 'calendarEvents' : (colName === 'dispatch_meetings' ? 'dispatchMeetings' : (colName === 'dispatch_custom_items' ? 'dispatchCustomItems' : colName));
@@ -7134,6 +7236,8 @@ button.overview-list-item:hover { background:#f1f7fb; border-color:#bddbef; }
                         dataStore[storeKey] = items;
                     }
                     
+                    if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) reportLoaded.add(colName);
+                    if (activeTab === "reports") invalidateReport();
                     window.updateStatusUI(snapshot.metadata.hasPendingWrites ? 'syncing' : 'online');
                     if (colName === 'projects') setTimeout(tryOpenSharedProject, 0);
                     migrateLegacyPlanningToBacklog(colName, snapshot);
@@ -7152,7 +7256,7 @@ button.overview-list-item:hover { background:#f1f7fb; border-color:#bddbef; }
                         if (activeTab === 'gantt') window.renderGantt();
                         else if (activeTab !== 'portaria' && activeTab !== 'calendar' && activeTab !== 'indicators' && activeTab !== 'despachos') window.renderData();
                     }
-                }, (err) => console.error("Erro snapshot:", err));
+                }, (err) => { reportLoaded.delete(colName); if(activeTab==="reports") invalidateReport(); console.error("Erro snapshot:", err); });
             });
         }
         
@@ -9398,6 +9502,7 @@ window.syncActiveTabHeader = (tab) => {
         gantt: 'fa-stream',
         pca2027: 'fa-clipboard-check',
         indicators: 'fa-chart-line',
+        reports: 'fa-file-lines',
         despachos: 'fa-clipboard-list',
         calendar: 'fa-calendar-alt',
         portaria: 'fa-balance-scale'
@@ -9409,6 +9514,7 @@ window.syncActiveTabHeader = (tab) => {
         gantt: 'Cronograma',
         pca2027: 'PCA 2027',
         indicators: 'Indicadores',
+        reports: 'Relatórios Gerenciais',
         despachos: 'Despachos',
         calendar: 'Calendário',
         portaria: 'Portaria nº 44/25'
@@ -9444,7 +9550,7 @@ window.switchTab = (tab) => {
     if (activeButton) activeButton.className += ` ${mapBg[tab] || 'bg-blue-700'} text-white`;
 
     if (addBtn) addBtn.className = 'action-btn w-full py-4 border-2 border-dashed border-slate-200 rounded-2xl transition-all text-sm font-black uppercase tracking-widest hover:border-current';
-    ['overviewView','standardView','portariaView','calendarView','indicatorsView','despachosView','ganttView','pca2027View'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
+    ['overviewView','standardView','portariaView','calendarView','indicatorsView','despachosView','ganttView','pca2027View','reportsView'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
     document.getElementById('statsWrapper')?.classList.add('hidden');
     if (addBtn?.parentElement) addBtn.parentElement.classList.add('hidden');
     document.getElementById('pmgInfoBtn')?.classList.add('hidden');
@@ -9502,6 +9608,11 @@ window.switchTab = (tab) => {
         if (title) title.textContent = 'Indicadores Estratégicos';
         document.getElementById('indicatorsView')?.classList.remove('hidden');
         window.renderIndicators?.();
+    } else if (tab === 'reports') {
+        if (title) title.textContent = 'Relatórios Gerenciais';
+        if (subtitle) subtitle.textContent = 'Geração integrada de relatórios e apresentações institucionais.';
+        document.getElementById('reportsView')?.classList.remove('hidden');
+        window.renderDSVReports();
     } else if (tab === 'despachos') {
         if (title) title.textContent = 'Pauta de Despachos';
         document.getElementById('despachosView')?.classList.remove('hidden');
@@ -9537,7 +9648,7 @@ window.switchTab = (tab) => {
         coordWrapper.classList.toggle('hidden', !showCoord);
     }
     updateProjectContractViewModeButtons();
-    if (!['overview','portaria','calendar','indicators','despachos','gantt','pca2027'].includes(tab)) window.renderData();
+    if (!['overview','portaria','calendar','indicators','despachos','gantt','pca2027','reports'].includes(tab)) window.renderData();
 };
 
         window.setGanttFilter = (filter) => {
@@ -10618,6 +10729,7 @@ window.openAddBacklogItemModal = (meetingId) => {
         };
 
         window.renderData = () => {
+            if (activeTab === 'reports') return;
             if (activeTab === 'overview') { window.renderOverview?.(); return; }
             if (activeTab === 'calendar') { window.renderCalendar(); return; }
             if (activeTab === 'portaria') { window.renderPortaria(); return; }
@@ -11013,6 +11125,7 @@ window.setListFilter = f => { f = normalizeStatus(f); if(f === 'Concluído' && t
         onAuthStateChanged(auth, (user) => {
             currentUser = user;
             if (!user) {
+                invalidateReport();
                 updateAuthIndicator(null);
                 showLogin();
                 return;
